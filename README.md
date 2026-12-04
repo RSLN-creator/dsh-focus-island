@@ -158,7 +158,7 @@ node build-atlas.mjs    # 由 lib/assets/breach-atlas.webp 生成内嵌图集 li
 ```powershell
 node verify/core.test.mjs          # 计时状态机（44 项）
 node verify/monitor.test.mjs       # 资源采样/轮询（17 项）
-node verify/widget-smoke.mjs       # 视觉树 / CSS 令牌 / 布局结构 / 严格模式开关与遮罩 / 空闲行与提问让位（422 项）
+node verify/widget-smoke.mjs       # 视觉树 / CSS 令牌 / 布局结构 / 严格模式开关与遮罩 / 空闲行与提问让位（442 项）
 node verify/whale.test.mjs         # 官方像素鲸：图集几何、帧序列、两种填充、通道语义（20 项）
 node verify/notify-smoke.mjs       # 通知/提示音开关与触发（默认开、关掉就静默）
 node verify/auto-repeat-smoke.mjs  # 忽略提醒后的自动再来（2 分钟后重启一轮；点击即取消）
