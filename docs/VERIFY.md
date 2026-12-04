@@ -1,6 +1,6 @@
 # 验收记录（dsh-focus-island 0.1.0）
 
-环境：Windows，DSH desktop profile（`C:\Users\rsyhn\.dsh\profiles\desktop`），GUI `http://127.0.0.1:12872`。
+环境：Windows，DSH desktop profile（`<HOME>\.dsh\profiles\desktop`），GUI `http://127.0.0.1:12872`。
 原则：能自动验的都自动验；**没验过的写「未验证」**，不把推测写成结论。
 
 ## 1. 静态与单元验证
@@ -27,7 +27,7 @@ ode verify/integration-smoke.mjs | `integration smoke: OK` |
 ## 2. 安装与运行时验证
 
 `plugin_manager install_bundle` → `application: applied`，`warnings: []`，profile 依赖为链接安装
-（`dsh-focus-island 0.1.0 <- D:\9_Code_Workspace\dsh-focus-island`）。
+（`dsh-focus-island 0.1.0 <- <WORKSPACE>\dsh-focus-island`）。
 
 活页面证据（`cordis_inspect_query` → Client `Slots.listSubTree { root: "shell.overlay" }`）：
 

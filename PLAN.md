@@ -33,7 +33,7 @@
 
 ## 2. 分阶段（必须先完美基础功能，再做扩展）
 
-- **P0 骨架**：新建 `D:\9_Code_Workspace\dsh-focus-island`；`package.json` / `cordis.patch.yml` /
+- **P0 骨架**：新建 `<WORKSPACE>\dsh-focus-island`；`package.json` / `cordis.patch.yml` /
   Host `apply` / Client `ModuleLoader` bundle；安装进 `desktop` profile，确认 `shell.overlay` 出现占用者。
 - **P1 基础功能（完美交付）**：core 状态机（计时/暂停/到点/跳过双确认/发送重计）、岛 UI（收缩/展开/到点/确认/设置）、
   右侧分界线跟随、明暗主题、动效、localStorage 持久化、双语。

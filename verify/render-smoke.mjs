@@ -51,8 +51,9 @@ let chromium
 try {
   ({ chromium } = require('playwright-core'))
 } catch {
-  /* playwright-core 只装在别的项目里；用绝对路径借用，不往本仓库加依赖。 */
-  const borrowed = 'D:/9_Code_Workspace/dsh-webcode-bridge/package/dsh-webcode-bridge/node_modules/playwright-core'
+  // 借用兄弟仓库里的 playwright-core；可用 PLAYWRIGHT_CORE_DIR 覆盖，不往本仓库加依赖。
+  const borrowed = process.env.PLAYWRIGHT_CORE_DIR?.trim()
+    || join(here, '..', '..', 'dsh-webcode-bridge', 'package', 'dsh-webcode-bridge', 'node_modules', 'playwright-core')
   if (!existsSync(borrowed)) {
     console.log('render smoke: SKIPPED — playwright-core 不可用，真实渲染判据未执行')
     process.exit(0)
