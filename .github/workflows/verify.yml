@@ -1,0 +1,34 @@
+name: verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Verify (pure Node)
+        run: |
+          node verify/core.test.mjs
+          node verify/monitor.test.mjs
+          node verify/widget-smoke.mjs
+          node verify/whale.test.mjs
+          node verify/notify-smoke.mjs
+          node verify/auto-repeat-smoke.mjs
+          node verify/strict-smoke.mjs
+          node verify/integration-smoke.mjs
+      - name: Privacy scan
+        run: |
+          if grep -RInE 'C:\\Users\\|D:\\9_Code_Workspace|ghp_[A-Za-z0-9]{20,}|github_pat_|AKIA[0-9A-Z]{16}' --exclude-dir=.git --exclude-dir=node_modules .; then
+            echo "privacy scan failed"
+            exit 1
+          fi
