@@ -14,6 +14,9 @@
     "island"
   ],
   "type": "module",
+  "scripts": {
+    "test": "node verify/core.test.mjs && node verify/monitor.test.mjs && node verify/widget-smoke.mjs && node verify/whale.test.mjs && node verify/notify-smoke.mjs && node verify/auto-repeat-smoke.mjs && node verify/strict-smoke.mjs && node verify/integration-smoke.mjs"
+  },
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
