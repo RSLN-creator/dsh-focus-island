@@ -298,7 +298,7 @@ function storedState() {
   return raw === undefined ? null : JSON.parse(raw)
 }
 
-// --- typing must NOT pause the countdown ----------------------------------
+// --- typing pauses the countdown; sending resets and resumes ---------------
 composerEl.textContent = '正在写一半的消息'
 const keydown = listeners.get('keydown')
 assert.equal(typeof keydown, 'function', 'keydown listener must be installed')
@@ -306,19 +306,33 @@ keydown({ target: composerEl, key: 'a', shiftKey: false, isComposing: false })
 timers.advance(2000)
 const typingState = storedState()
 assert.ok(typingState !== null, 'a snapshot must be persisted')
-assert.equal(typingState.phase, 'counting', `typing must not pause the clock (got ${typingState && typingState.phase})`)
+assert.equal(typingState.phase, 'paused', `typing must pause the clock (got ${typingState && typingState.phase})`)
 const typingElapsed = typingState.elapsedMs
 assert.ok(typingElapsed > 0, 'the persisted snapshot is a live count, not the boot snapshot')
 timers.advance(5000)
-assert.ok(storedState().elapsedMs > typingElapsed, 'the clock must keep running while typing')
+assert.equal(storedState().elapsedMs, typingElapsed, 'elapsed time stays frozen while typing / a draft exists')
+assert.equal(storedState().phase, 'paused', 'the paused round is persisted')
 
 // --- sending resets it -----------------------------------------------------
 keydown({ target: composerEl, key: 'Enter', shiftKey: false, isComposing: false, metaKey: false, ctrlKey: false, altKey: false })
 composerEl.textContent = ''
+timers.advance(100)
 const reset = storedState()
 assert.ok(reset !== null, 'send must persist a snapshot')
 assert.equal(reset.phase, 'counting', `send must restart counting (got ${reset.phase})`)
 assert.ok(reset.elapsedMs <= 150, `send must reset elapsed (got ${reset.elapsedMs})`)
+
+// --- clearing a typed character resumes once the typing burst expires ------
+const inputHandler = listeners.get('input')
+assert.equal(typeof inputHandler, 'function', 'input listener must be installed')
+composerEl.textContent = 'a'
+inputHandler({ target: composerEl })
+assert.equal(storedState().phase, 'paused', 'an input event pauses the round')
+composerEl.textContent = ''
+inputHandler({ target: composerEl })
+assert.equal(storedState().phase, 'paused', 'the short typing burst keeps it paused right after clearing')
+timers.advance(2600)
+assert.equal(storedState().phase, 'counting', 'after the typing burst ends with an empty draft the round resumes')
 
 // --- a skipped round survives a *reload*, not a cold start ------------------
 /* Regression, twice over. First the boot path skipped restoring `finished` and
@@ -518,4 +532,4 @@ for (const factory of ctx._effects) {
 console.log('integration smoke: OK')
 console.log('  overlay registrations: 1')
 console.log('  rightInset from live layout: 420')
-console.log('  typing keeps counting, send resets, disposal clean')
+console.log('  typing pauses, clearing resumes, send resets, disposal clean')

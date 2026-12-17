@@ -406,3 +406,84 @@ Host 半（资源路由）验证：bundle 关/开一次后，
 | `node audit-tokens.mjs` | 0 漂移（如输出不是 0 以此为准） |
 
 版本 0.3.2 → **0.3.3**。实机验证限制：只在本机 Windows 11 + DSH Desktop 上验证；其它平台/浏览器字体与 GPU 合成开销未测。基准脚本依赖本机 Chromium，不是 CI 门槛。
+
+## 24. 第二十二轮（到点不进鲸鱼岛 / 输入暂停 / 输入或提问自动让位）
+
+用户反馈三条：①到点后没进入「鲸鱼岛」（严格模式整屏像素鲸遮罩），而是直接跳过重来；②希望做输入框或
+有提问时遮罩自动退出并显示出来（之前只能显示状态）；③在输入框输入时感知不到、无法暂停计时。
+
+### 24.1 根因（先查事实，不猜）
+
+- **持久化偏好现场**：直接读当前 DSH Desktop 的 `Local Storage/leveldb` 写入日志，`dsh-focus-island:v1:prefs`
+  当时是 `{"durationMinutes":5,"autoRepeatMinutes":1,"strictMode":false,...}`。状态日志显示到点后
+  `phase:"finished"`、`finishedAt=11:20:04Z`，约 1 分钟后出现一次新的 `elapsedMs:0` 轮次——这是普通模式
+  `autoRepeatMinutes:1` 的自动再来，不是严格遮罩。**严格模式这个开关当时是关的**，所以「到点进入鲸鱼岛」
+  没有发生；只在岛上显示状态/提醒卡。该状态可能来自更早会话里点过「退出所有严格模式」。本轮已通过
+  设置界面把严格模式重新打开并核实持久化为 `strictMode:true`（`durationMinutes:5`、`autoRepeatMinutes:1` 保持用户原值）。
+- **上一轮 0.3.3 的真实回归**：为「去掉常驻 interval」重构调度器时，删掉了 `runTick` 内自动再来分支的
+  `const strict = prefs.strictMode === true` 守卫，理由是「严格模式不会 arm finished 的定时器」。这是错的：
+  **使轮次变成 finished 的那一次 tick 本身仍在 runTick 里**，此刻若定时器被延迟超过自动再来窗口
+  （休眠/卡顿/节流），`now - finishedAt >= repeatMinutes*60000` 会成立并立即 `core.reset()`，strict 遮罩
+  被同一拍重置。0.3.4 已恢复该守卫（`!strict && ...`），并在 `verify/strict-smoke.mjs` 用虚拟时钟
+  `advance(9min)` 后一次跳到 `+30min` 制造「迟到 29 分钟的到点 tick」，断言 strict 仍为 `finished`；
+  mutation「严格模式不再抑制自动再来（到点那拍被延迟时）」被此测试抓住。
+- 另外修了输入感知链路的 4 个薄弱点：`blockReason` 之前只判 `visible`（设计上打字/草稿不暂停，这次按用户新要求改回）；
+  打字脉冲到期没有唤醒定时器；发送后 Lexical 程序性清空依赖一次性绑定的编辑器 observer；遮罩上的输入区域
+  在指针层面不可达。都已在下面补齐。
+
+### 24.2 行为改动
+
+1. **输入框输入/草稿 → 暂停计时**（`lib/core.js`、`lib/client-main.js`）
+   - `blockReason()`：`!visible → hidden`；否则 `typing → typing`；否则 `!draftEmpty → draft`；否则计时。
+     `sending` 不阻塞（发送仍立即重置并开始新轮）；`modelBusy` 仍不影响。
+   - `createPresenceSeat`：每次 composer keydown/input 起 2.5 s `typingUntil`；新增 `typingTimer` 在
+     窗口结束时 `sync()`，空草稿即可自动从冻结值续计；草稿非空时到期保持 `draft` 暂停。
+   - 发送（Enter 或发送按钮）：先清 `typing`/`draftEmpty` 暂停标记再 `core.onUserSend()`，避免旧草稿状态
+     把新轮次卡在 paused；随后 0 ms 做一次 DOM 复检，若输入框其实没清空会重新暂停。`syncEditorObserver`
+     会在 `[data-composer-input]` 节点被会话切换替换后重挂 `MutationObserver`（不再只看启动时那一个节点）。
+   - 集成验证（虚拟钟）：打字后快照 `paused` 且 `elapsedMs` 5 秒不动；清空一个字符触发的输入事件在
+     2.5 秒脉冲结束后自动 `counting`；Enter 发送后 `counting`、elapsed≈0。
+2. **严格遮罩自动让位**（`lib/widget.js`、`lib/client-main.js`）
+   - 让位条件由「只有 pending」扩展为：`hasPending` 或 `state.typing === true` 或 `state.draftEmpty === false`
+     时调用 `onStrictSkip()`（关遮罩、重计 5 分钟、严格模式保持开）。
+   - pending 的来源有两条：生产正常路径 `sessions` prop（来自 `useSessions`/`useSessionStatus`；本轮
+     补了直接传 sessions prop 的 widget 测试）；以及 DOM 兜底 `api.isPendingCardVisible()` 检查官方
+     `[data-question-key]` / `[data-approval-key]` 可见卡片（仅在 strictMask 每 1 秒的 maskClock 重渲染
+     时调用，不增加计时中开销）。用户说「只能显示状态」时，现两种来源都会触发实际退出。
+   - 遮罩上新增 `onPointerDown`：若落点在官方 `[data-question-key]` / `[data-approval-key]` /
+     `[data-composer-card]` 的可见矩形内（`api.isComposerPoint(x,y)`），则让位；掩码自身按钮的点按被
+     排除（`target.closest('button')`）。让位后在 `strictMask` 变 false 的 effect 里调用
+     `api.focusComposer()`，确保遮罩卸载后焦点真正落在输入框。
+   - widget 源文件仍零 `document`/`window` 访问（source hygiene 断言保持通过）。
+
+### 24.3 实机验收（DSH Desktop，1440×1280，GUI 125%）
+
+1. F5 重载新 bundle；在岛设置 →「严格模式」用 UIA `Toggle.Toggle` 打开；
+   读 `LocalStorage/leveldb` 确认 `strictMode:true`（重启/刷新后仍为 true）。
+2. 在设置里点一次「提醒间隔 −5」（5→1 分钟）。由于当前轮已走 >1 分钟，`core.setDurationMinutes(1)` 立即触发
+   finished → 实机出现严格遮罩：accessibility tree 有 `Window "严格模式"`、会话列表、底部「跳过本轮」
+   「退出所有严格模式」；截图可见官方像素鲸点阵（右侧尾部/点阵），不是提醒卡。✓ 到点进入鲸鱼岛
+3. 遮罩期间在**输入框所在屏幕区域**用窗口坐标点一下：遮罩立即退出，岛回到 5 分钟新轮（04:59 起），
+   严格模式保持 true，duration 恢复 5 分钟；界面可见输入框。✓ 点击输入框区域自动让位
+   注：首次实现是在 `onStrictSkip()` 里立刻 `focusComposer()`，实机发现遮罩卸载前的点击/focus 会抢走
+   焦点，导致输入没进输入框；已改为 `strictMask` 退出后的 effect 再 focus，并重载复测。
+4. 真实点击 composer 后输入 `x`：岛卡片读数为 `04:18`；等待 4 秒仍为 `04:18`（草稿非空，暂停）✓。
+   截图显示岛状态点/圆环变琥珀，输入框里是 `x`。
+5. Ctrl+A、Backspace 清空后等 4.2 秒：读数从 `04:18` 走到 `04:15` ✓ 自动续计。
+6. 收回卡片（点「收起」）并 F5 重载：岛显示收缩态蓝环胶囊；偏好仍 `strictMode:true, durationMinutes:5,
+   autoRepeatMinutes:1, expanded:false`（读磁盘日志核实）。用户原设置与布局已还原，
+   仅严格模式按需求重新开启。
+
+**未实机触发的分支**：真实待回答提问/审批卡（需向用户发一个真实问题或制造审批；不想在用户会话里乱发）。
+该路径由 `widget-smoke` 的 sessions prop pending、`api.isPendingCardVisible` DOM 兜底与遮罩点击命中
+`[data-question-key]` 区域的单元断言覆盖；`verify/render-smoke.mjs` 仍覆盖遮罩真实 Chromium 渲染。
+
+### 24.4 验证命令
+
+- `node build.mjs` / `--check`；`node verify/core.test.mjs`（44，其中打字/草稿暂停与续计已按新契约重写）；
+  `widget-smoke.mjs` **469**；`whale.test.mjs` 21；`monitor` 17；`notify`/`auto-repeat`/`strict`/`integration` 全部通过。
+- `verify/strict-smoke.mjs` 新增「到点 tick 迟到 29 分钟，strict 仍保持 finished」；
+  `verify/integration-smoke.mjs` 打字暂停、清空续计、发送重置全过。
+- `verify/mutation.mjs`：新增输入打字不暂停、草稿不暂停、打字时遮罩不让位、DOM pending 让位失效四例，
+  加上原有 strict 自动再来、逐点 fill、面板让位等，共 **23/23** 被对应测试抓住。
+- `verify/render-smoke.mjs`（真实 Chromium）通过。版本 0.3.3 → **0.3.4**。

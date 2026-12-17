@@ -238,51 +238,63 @@ test('progress and remaining are consistent', () => {
 // Pause / resume
 // ---------------------------------------------------------------------------
 
-test('typing does not pause: the clock keeps running', () => {
+test('typing pauses with reason typing and resumes once typing ends', () => {
   const h = harness()
   h.tick()
   h.advance(10 * MIN)
   h.tick()
   const typing = h.core.setPresence({ typing: true })
-  assert.equal(typing.phase, PHASE.COUNTING)
+  assert.equal(typing.phase, PHASE.PAUSED)
   assert.equal(typing.typing, true)
-  assert.equal(typing.pauseReason, null)
-  assert.equal(typing.pausedAt, null)
+  assert.equal(typing.pauseReason, 'typing')
+  assert.ok(typing.pausedAt !== null)
+  assert.equal(typing.elapsedMs, 10 * MIN)
   h.advance(2 * MIN)
-  assert.equal(h.tick().elapsedMs, 12 * MIN)
+  assert.equal(h.tick().elapsedMs, 10 * MIN, 'time spent typing is not counted')
 
   const cleared = h.core.setPresence({ typing: false })
   assert.equal(cleared.phase, PHASE.COUNTING)
   assert.equal(cleared.typing, false)
-  assert.equal(cleared.elapsedMs, 12 * MIN)
+  assert.equal(cleared.pauseReason, null)
+  assert.equal(cleared.elapsedMs, 10 * MIN)
+  h.advance(MIN)
+  assert.equal(h.tick().elapsedMs, 11 * MIN)
 })
 
-test('a non-empty draft does not pause the countdown', () => {
+test('a non-empty draft pauses the countdown until the draft is cleared', () => {
   const h = harness()
   h.tick()
   h.advance(MIN)
   h.tick()
   const draft = h.core.setPresence({ draftEmpty: false })
-  assert.equal(draft.phase, PHASE.COUNTING)
+  assert.equal(draft.phase, PHASE.PAUSED)
   assert.equal(draft.draftEmpty, false)
-  assert.equal(draft.pauseReason, null)
+  assert.equal(draft.pauseReason, 'draft')
+  assert.equal(draft.elapsedMs, 1 * MIN)
   h.advance(3 * MIN)
-  assert.equal(h.tick().elapsedMs, 4 * MIN)
-  h.core.setPresence({ draftEmpty: true })
+  assert.equal(h.tick().elapsedMs, 1 * MIN, 'draft time is not counted')
+  const cleared = h.core.setPresence({ draftEmpty: true })
+  assert.equal(cleared.phase, PHASE.COUNTING)
   h.advance(MIN)
-  assert.equal(h.tick().elapsedMs, 5 * MIN)
+  assert.equal(h.tick().elapsedMs, 2 * MIN)
 })
 
-test('typing and draft stay visible in state without gating the clock', () => {
+test('typing outranks draft as pause reason and draft keeps the pause after typing ends', () => {
   const h = harness()
   h.tick()
   h.advance(MIN)
   h.tick()
   const s = h.core.setPresence({ typing: true, draftEmpty: false })
-  assert.equal(s.phase, PHASE.COUNTING)
-  assert.equal(s.pauseReason, null)
+  assert.equal(s.phase, PHASE.PAUSED)
+  assert.equal(s.pauseReason, 'typing')
   assert.equal(s.typing, true)
   assert.equal(s.draftEmpty, false)
+  const stillDraft = h.core.setPresence({ typing: false })
+  assert.equal(stillDraft.phase, PHASE.PAUSED)
+  assert.equal(stillDraft.pauseReason, 'draft')
+  const cleared = h.core.setPresence({ draftEmpty: true })
+  assert.equal(cleared.phase, PHASE.COUNTING)
+  assert.equal(cleared.pauseReason, null)
 })
 
 test('hidden pauses with reason hidden and resumes when visible', () => {
@@ -893,4 +905,3 @@ if (failed === 0) {
   console.error(`FAILED ${failed} of ${tests.length} tests`)
   process.exit(1)
 }
-

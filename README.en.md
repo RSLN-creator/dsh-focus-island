@@ -4,7 +4,7 @@
 
 A DeepSeek Harness (DSH) web UI plugin that adds a Dynamic-Island-style timer and status panel in the upper-right corner.
 
-Focus Island measures the time you spend in a visible, focused conversation window. Reading, typing, drafting, or waiting for the model does not pause the timer. Sending a message starts a fresh round. When the configured budget expires, the island reminds you how long you have been sitting in the conversation window.
+Focus Island measures the time you spend in a visible, focused conversation window while you are not typing and the draft is empty. Typing in the composer or keeping a non-empty draft pauses the timer; clearing it resumes from the frozen value. Sending a message starts a fresh round. When the configured budget expires, the island reminds you how long you have been sitting in the conversation window.
 
 The plugin has no build framework or runtime npm dependencies. Its Client half is loaded through the official `__ModuleLoader__` and registers one overlay in `shell.overlay`; it does not modify DSH-owned DOM nodes.
 
@@ -14,16 +14,16 @@ The plugin has no build framework or runtime npm dependencies. Its Client half i
 
 | Feature | Behavior |
 |---|---|
-| Counted time | Runs while the page is visible and the window has focus. Typing, drafts, and model generation do not pause it. |
+| Counted time | Runs while the page is visible, the window has focus, no typing burst is active and the draft is empty. Model generation does not pause it. |
 | Reminder interval | 1–180 minutes; 25 minutes by default. The number field accepts any whole number from 1 to 180, with ± controls in 5-minute steps and presets of 5/15/30/45/60/180 minutes. |
 | Reminder | At the deadline, the expanded card shows the time spent in the conversation window, with a warm status color and a one-shot pulse. |
 | Skip | Requires two steps: arm the action, then confirm. The confirmation explicitly states that the time still counts. A skipped round remains stopped until the next message is sent. |
-| Send resets | Enter (without Shift) in the composer or the main Send button resets the timer. |
+| Send resets | Enter (without Shift) in the composer or the main Send button resets the timer. Sending also clears the local typing/draft pause flags, so an empty composer starts counting immediately. |
 | Auto-repeat | An ignored reminder can start a new round after a configurable delay (0–10 minutes; default 2; 0 disables it). Interacting with the island acknowledges the reminder. |
-| Pause conditions | A hidden page or an unfocused window pauses the timer. Returning resumes from the frozen value. |
+| Pause conditions | A hidden page or an unfocused window pauses the timer. Typing in the composer (a 2.5-second burst after each keydown/input) or a non-empty draft also pauses it with reason `typing` / `draft`; clearing the draft and letting the burst end resumes from the frozen value. |
 | Persistence | Preferences and timer snapshots are stored locally. A **reload inside the same run** resumes the stored round, including a finished or skipped one; **closing the app and opening it again** is a cold start, which counts from zero instead of reopening yesterday's reminder card (decided by the page-session marker in `sessionStorage`: a reload keeps it, closing the app loses it; where that storage is unavailable the 5-second heartbeat `pulseAt` decides, and older than two minutes means a new run). |
 | Notifications | Desktop notifications and a synthesized Web Audio chime are independently configurable and enabled by default. |
-| Strict mode | When enabled, the deadline displays a full-screen mask with the official pixel whale and the running or pending sessions. It does not offer ordinary skip, collapse, or auto-repeat actions. The two explicit exits either keep strict mode enabled or turn it off; both restart a five-minute round. A pending question automatically yields the screen so it can be answered. |
+| Strict mode | When enabled, the deadline displays a full-screen mask with the official pixel whale and the running or pending sessions. It does not offer ordinary skip, collapse, or auto-repeat actions. The two explicit exits either keep strict mode enabled or turn it off; both restart a five-minute round. Typing or holding a draft in the composer, a pending question or approval, and a press on the masked composer/question area automatically yield the screen; the mask never answers, clears or sends anything for you. |
 
 ### Strict mode
 
@@ -36,7 +36,7 @@ The mask has two exits:
 - **Skip this round** dismisses the mask, starts a five-minute round, and leaves strict mode enabled.
 - **Turn strict mode off** dismisses the mask, starts a five-minute round, and disables strict mode.
 
-A question or approval request must remain answerable. If a session becomes pending while the mask is visible, the mask yields through the same five-minute restart path; it never answers or skips the question for you.
+A question, approval request or the composer itself must remain reachable. If a session becomes pending, the user types or already has a non-empty draft, or presses where the composer / question card is under the mask, the mask yields through the same five-minute restart path (strict mode stays on). Pending is taken from the official `useSessionStatus.pendingInteraction`; the visible official `[data-question-key]` / `[data-approval-key]` card is an additional direct fallback. It never answers, clears, sends or skips anything for you.
 
 ### Appearance
 
@@ -143,7 +143,7 @@ node build.mjs --check
 
 ## How timing works
 
-Elapsed time is derived from timestamps rather than incremented once per timer callback. Delayed browser timers therefore do not accumulate clock drift. The page being hidden or the window losing focus freezes the counted segment; typing, drafts, and model generation do not. Sending a message resets the round. Refreshing restores the saved snapshot and re-anchors an active timer, without charging offline time.
+Elapsed time is derived from timestamps rather than incremented once per timer callback. Delayed browser timers therefore do not accumulate clock drift. The page being hidden or the window losing focus freezes the counted segment; typing or a non-empty draft freezes it as well (`typing` / `draft`), and it resumes automatically when the draft is empty and the typing burst has ended. Model generation does not pause it. Sending a message resets the round and clears the local input-pause flags; a post-send DOM re-check pauses again if the composer really still holds text. Refreshing restores the saved snapshot and re-anchors an active timer, without charging offline time.
 
 ## Notifications and sound
 
@@ -167,4 +167,3 @@ At the deadline, the plugin can send a browser `Notification` and play a short s
 ## License
 
 MIT
-

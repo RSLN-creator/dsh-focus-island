@@ -9,7 +9,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 
-const files = ['lib/widget.js', 'lib/whale.js', 'lib/client-main.js']
+const files = ['lib/widget.js', 'lib/whale.js', 'lib/client-main.js', 'lib/core.js']
 const originals = new Map(files.map((f) => [f, readFileSync(f, 'utf8')]))
 
 function restore() {
@@ -125,7 +125,7 @@ const cases = [
   {
     name: '有提问时遮罩不让位',
     file: 'lib/widget.js',
-    from: `      if (!strictMask || !hasPending) return;`,
+    from: `      if (!hasPending && !composing) return;`,
     to: `      return;`,
     script: 'verify/widget-smoke.mjs',
   },
@@ -153,11 +153,41 @@ const cases = [
     script: 'verify/widget-smoke.mjs',
   },
   {
-    name: '严格模式不再抑制自动再来',
+    name: '严格模式不再抑制自动再来（到点那拍被延迟时）',
     file: 'lib/client-main.js',
-    from: `          if (prefs.strictMode === true || finishedAcked) return null`,
-    to: `          if (finishedAcked) return null`,
+    from: `          const strict = prefs.strictMode === true
+          if (!strict && repeatMinutes > 0 && Number.isFinite(finishedAt) && nowMs() - finishedAt >= repeatMinutes * 60000) {`,
+    to: `          const strict = false
+          if (!strict && repeatMinutes > 0 && Number.isFinite(finishedAt) && nowMs() - finishedAt >= repeatMinutes * 60000) {`,
     script: 'verify/strict-smoke.mjs',
+  },
+  {
+    name: '输入打字不再暂停计时',
+    file: 'lib/core.js',
+    from: `    if (presence.typing) return 'typing'`,
+    to: `    if (false) return 'typing'`,
+    script: 'verify/core.test.mjs',
+  },
+  {
+    name: '草稿非空不再暂停计时',
+    file: 'lib/core.js',
+    from: `    if (!presence.draftEmpty) return 'draft'`,
+    to: `    if (false) return 'draft'`,
+    script: 'verify/core.test.mjs',
+  },
+  {
+    name: '打字时严格遮罩不让位',
+    file: 'lib/widget.js',
+    from: `      const composing = state.typing === true || state.draftEmpty === false;`,
+    to: `      const composing = false;`,
+    script: 'verify/widget-smoke.mjs',
+  },
+  {
+    name: '有提问/审批卡片时遮罩不让位（DOM 兜底失效）',
+    file: 'lib/widget.js',
+    from: `      hasPending = safe(function () { return api.isPendingCardVisible() === true; }, false);`,
+    to: `      hasPending = false;`,
+    script: 'verify/widget-smoke.mjs',
   },
   {
     name: '鲸只画代码字，丢掉了点阵那一轮',

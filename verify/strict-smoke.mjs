@@ -136,8 +136,14 @@ try {
     soundEnabled: false,
   })
   timers.advance(9 * 60 * 1000)
-  timers.advance(2 * 60 * 1000)
+  /* One jump lands 29 minutes past the deadline: the tick that observes the
+   * finish is much later than the 2-minute auto-repeat window (sleep, frozen
+   * renderer, throttled timer). A strict round must still stay finished — the
+   * finishing tick itself must not reset it through the auto-repeat check. */
+  timers.advance(30 * 60 * 1000)
   assert.equal(readState().phase, 'finished', 'strict mode reaches the finished round')
+  assert.ok(clock.value - readState().finishedAt >= 2 * 60 * 1000,
+    'the finishing tick was delayed past the auto-repeat window (regression setup)')
 
   /* Well past the 2 minute auto-repeat window, and clicked at nothing: the round
    * must not restart itself, because that would lift the mask. */

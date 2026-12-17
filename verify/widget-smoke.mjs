@@ -1210,6 +1210,91 @@ eq(textOf(pendingChip[0]), '有提问待回答', 'the line says a question is wa
 eq(byClass(pendingMask.tree, 'dfi-liveDot')[0].props['data-state'], 'pending', 'the live dot carries the pending state');
 pendingMask.unmount();
 
+/* Production passes sessions from the host hooks (not api.getRunningSessions):
+ * the same yield must work on that prop path. */
+const pendingPropApi = makeApi({
+  prefs: { expanded: false, strictMode: true },
+  runningSessions: [],
+  state: { phase: 'finished', watchedMs: 31 * 60000, elapsedMs: 25 * 60000, remainingMs: 0, progress: 1, modelBusy: false },
+});
+const pendingProp = mount(pendingPropApi, {
+  rightInset: 0,
+  topInset: 86,
+  sessions: [{ title: '等待回答的会话', current: true, pending: true, startedAt: fakeNow.getTime() - 60000, pendingSince: fakeNow.getTime() - 5000 }],
+});
+eq(byClass(pendingProp.tree, 'dfi-mask').length, 0, 'a pending session in the host-provided sessions prop dismisses the mask');
+ok(pendingPropApi.core.calls.some((entry) => entry[0] === 'reset'), 'host-prop pending also restarts the round');
+eq(pendingProp.root().props['data-pending'], 'true', 'host-prop pending still marks the island');
+pendingProp.unmount();
+
+/* DOM fallback: the official question card or approval card is visibly
+ * mounted even if the status hook has not refreshed yet. */
+const pendingCardApi = makeApi({
+  prefs: { expanded: false, strictMode: true },
+  runningSessions: [],
+  state: { phase: 'finished', watchedMs: 31 * 60000, elapsedMs: 25 * 60000, remainingMs: 0, progress: 1, modelBusy: false },
+});
+pendingCardApi.isPendingCardVisible = () => true;
+const pendingCard = mount(pendingCardApi, { rightInset: 0, topInset: 86 });
+eq(byClass(pendingCard.tree, 'dfi-mask').length, 0, 'a visible official question/approval card also dismisses the mask');
+ok(pendingCardApi.core.calls.some((entry) => entry[0] === 'reset'), 'DOM pending fallback restarts the round');
+pendingCard.unmount();
+
+/* Typing or a non-empty draft while the mask is up: reveal the composer. */
+for (const [label, patch] of [
+  ['typing flag', { typing: true, draftEmpty: true }],
+  ['non-empty draft', { typing: false, draftEmpty: false }],
+]) {
+  const composingApi = makeApi({
+    prefs: { expanded: false, strictMode: true },
+    runningSessions: [],
+    state: { phase: 'finished', watchedMs: 31 * 60000, elapsedMs: 25 * 60000, remainingMs: 0, progress: 1, modelBusy: false, ...patch },
+  });
+  const composing = mount(composingApi, { rightInset: 0, topInset: 86 });
+  eq(byClass(composing.tree, 'dfi-mask').length, 0, `${label} dismisses the strict mask so the input is visible`);
+  ok(composingApi.core.calls.some((entry) => entry[0] === 'reset'), `${label} restarts the strict round`);
+  composing.unmount();
+}
+
+/* Pressing the masked composer / question area yields the mask and focuses the
+ * real input; presses on mask buttons or outside that region leave it up. */
+{
+  const maskApi = makeApi({
+    prefs: { expanded: false, strictMode: true },
+    runningSessions: [],
+    state: { phase: 'finished', watchedMs: 31 * 60000, elapsedMs: 25 * 60000, remainingMs: 0, progress: 1, modelBusy: false },
+  });
+  let focused = 0;
+  maskApi.isComposerPoint = (x, y) => x >= 100 && x <= 900 && y >= 700 && y <= 800;
+  maskApi.focusComposer = () => { focused += 1; };
+  const maskShift = mount(maskApi, { rightInset: 0, topInset: 86 });
+  const maskNode = byClass(maskShift.tree, 'dfi-mask')[0];
+  maskNode.props.onPointerDown({ clientX: 20, clientY: 20, target: { closest: () => null } });
+  maskShift.flush();
+  eq(byClass(maskShift.tree, 'dfi-mask').length, 1, 'a press outside the composer keeps the mask');
+  eq(focused, 0, 'outside press does not focus the composer');
+  maskNode.props.onPointerDown({ clientX: 500, clientY: 750, target: { closest: () => null } });
+  maskShift.flush();
+  eq(byClass(maskShift.tree, 'dfi-mask').length, 0, 'a press on the masked composer yields the mask');
+  ok(maskApi.core.calls.some((entry) => entry[0] === 'reset'), 'composer press restarts the strict round');
+  eq(focused, 1, 'composer press focuses the real composer');
+  maskShift.unmount();
+
+  const buttonApi = makeApi({
+    prefs: { expanded: false, strictMode: true },
+    runningSessions: [],
+    state: { phase: 'finished', watchedMs: 31 * 60000, elapsedMs: 25 * 60000, remainingMs: 0, progress: 1, modelBusy: false },
+  });
+  buttonApi.isComposerPoint = () => true;
+  const maskButton = mount(buttonApi, { rightInset: 0, topInset: 86 });
+  const buttonMaskNode = byClass(maskButton.tree, 'dfi-mask')[0];
+  buttonMaskNode.props.onPointerDown({ clientX: 500, clientY: 750, target: { closest: (selector) => (selector === 'button' ? {} : null) } });
+  maskButton.flush();
+  eq(byClass(maskButton.tree, 'dfi-mask').length, 1, 'mask button presses are left to the button handler');
+  ok(!buttonApi.core.calls.some((entry) => entry[0] === 'reset'), 'mask button press does not also trigger the composer yield');
+  maskButton.unmount();
+}
+
 /* The capsule is 216px wide: it swaps the wall clock for a two-character word
  * rather than trying to fit the sentence. */
 const pendingPillApi = makeApi({
@@ -1277,6 +1362,5 @@ if (process.exitCode) {
 } else {
   console.log('widget smoke: ' + passed + ' checks passed');
 }
-
 
 
