@@ -282,6 +282,12 @@ try {
       const widgetComponent = factory({ h: React.createElement, React, api })
       if (typeof widgetComponent !== 'function') throw new Error('createWidget did not return a component')
 
+      /* Keep the synthetic render deterministic: maskClock's 1 s interval must
+       * not trigger the harness's whole-tree re-render while we hold element
+       * references from the first render. Whale timing is driven by step(). */
+      window.setInterval = () => 0
+      window.clearInterval = () => {}
+
       function render() {
         cursor = 0
         effectCursor = 0
@@ -324,6 +330,18 @@ try {
       if (mask === null || whale === null || skip === null || skipAll === null) {
         throw new Error('strict mask did not render; mount contains: ' + mount.innerHTML.slice(0, 400))
       }
+
+      /* Official app-cast (live CUA window preview) is portalled to body at
+       * z-index 65, above shell.overlay's frame stacking context (20). Simulate
+       * that body-level layer and ask what is actually topmost at a point it
+       * covers: the full-screen mask must win, and must be in the top layer. */
+      const castProbe = document.createElement('div')
+      castProbe.id = 'app-cast-probe'
+      castProbe.style.cssText = 'position:fixed;left:240px;top:160px;width:280px;height:220px;z-index:65;background:rgb(200,0,0)'
+      document.body.appendChild(castProbe)
+      const topAtCast = document.elementFromPoint(300, 200)
+      const topLayer = typeof mask.matches === 'function' && mask.matches(':popover-open')
+      const castCovered = topAtCast !== null && (topAtCast === mask || mask.contains(topAtCast))
 
       const rect = (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, bottom: r.bottom, right: r.right } }
       const style = (el) => {
@@ -418,6 +436,7 @@ try {
         lines: [...document.querySelectorAll('.dfi-maskLine')].map((el) => (el.textContent || '').trim()),
         cardDisplay: card === null ? 'missing' : getComputedStyle(card).display,
         atlasBytes: atlas.length,
+        cast: { topLayer, castCovered, topTag: topAtCast === null ? 'none' : topAtCast.tagName },
       }
 
       /* The no-session state, rendered in the same real browser: one 「空闲中」
@@ -468,6 +487,8 @@ try {
       `像素鲸横向铺满了画布（${info.whale.spanX} / ${info.whale.canvasW}）——剪影读错了通道，画成了实心块`)
     check(info.whale.spanY < info.whale.canvasH * 0.98,
       `像素鲸纵向铺满了画布（${info.whale.spanY} / ${info.whale.canvasH}）——剪影读错了通道，画成了实心块`)
+    check(info.cast.topLayer === true, '严格遮罩不在浏览器 top layer（popover 未打开），盖不住 body 级 z-index 65 的官方 CUA 预览层')
+    check(info.cast.castCovered === true, `严格遮罩没有盖住 body 级 z-index 65 的预览层（命中的是 ${info.cast.topTag}）`)
 
     // Content: the running-session list is the whole content, each row with its
     // own run duration in the app's own wording. No title, no middle line.

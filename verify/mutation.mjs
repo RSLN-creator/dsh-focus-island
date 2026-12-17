@@ -224,6 +224,16 @@ const cases = [
     script: 'verify/whale.test.mjs',
   },
   {
+    name: '严格遮罩不进 top layer（盖不住官方 CUA 预览层）',
+    file: 'lib/widget.js',
+    from: `        ref: maskRef,
+        popover: 'manual',
+        className: 'dfi-mask',`,
+    to: `        ref: maskRef,
+        className: 'dfi-mask',`,
+    script: 'verify/render-smoke.mjs',
+  },
+  {
     name: '官方环境面板出现时不让位',
     file: 'lib/client-main.js',
     from: `    return { below, side }`,

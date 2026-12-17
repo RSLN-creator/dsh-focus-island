@@ -36,6 +36,8 @@ The mask has two exits:
 - **Skip this round** dismisses the mask, starts a five-minute round, and leaves strict mode enabled.
 - **Turn strict mode off** dismisses the mask, starts a five-minute round, and disables strict mode.
 
+A strict mask is always the topmost surface. The official live CUA window preview (`app-cast`) is portalled to the page body at `z-index: 65`, while the island's `shell.overlay` lives in the frame's own `z-index: 20` stacking context — no child `z-index` can paint over the preview. The mask therefore uses the browser **top layer** (native Popover API: `popover="manual"` + `showPopover()`), which sits above every stacking context, portal and z-index, including the CUA preview. Runtimes without the Popover API fall back to fixed positioning with the maximum `z-index`.
+
 A question, approval request or the composer itself must remain reachable. If a session becomes pending, the user types or already has a non-empty draft, or presses where the composer / question card is under the mask, the mask yields through the same five-minute restart path (strict mode stays on). Pending is taken from the official `useSessionStatus.pendingInteraction`; the visible official `[data-question-key]` / `[data-approval-key]` card is an additional direct fallback. It never answers, clears, sends or skips anything for you.
 
 ### Appearance

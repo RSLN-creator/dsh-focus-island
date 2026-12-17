@@ -487,3 +487,50 @@ Host 半（资源路由）验证：bundle 关/开一次后，
 - `verify/mutation.mjs`：新增输入打字不暂停、草稿不暂停、打字时遮罩不让位、DOM pending 让位失效四例，
   加上原有 strict 自动再来、逐点 fill、面板让位等，共 **23/23** 被对应测试抓住。
 - `verify/render-smoke.mjs`（真实 Chromium）通过。版本 0.3.3 → **0.3.4**。
+
+## 25. 第二十三轮（鲸鱼遮罩最顶层：盖住官方 CUA 窗口预览）
+
+用户指出严格遮罩没有盖住官方 **CUA 窗口预览**（`app-cast` 的置顶实时预览浮窗）。
+
+### 25.1 根因：跨 stacking context，子元素 z-index 无效
+
+- 读官方 `dsh-client-ui-layout/src/client/AppFrame.module.css`：`.overlayLayer { position:absolute; inset:0; z-index:20; pointer-events:none }`，
+  `shell.overlay` 的条目（包括惜时岛 `.dfi-root` / `.dfi-mask`）都在这个 **frame 内的 z-index 20 堆叠上下文**里。
+- 读官方 `dsh-app-cast/src/client/FloatLayer.module.css` + `README.zh.md`：CUA 实时窗口预览是注册到
+  `shell.overlay` 的 `FloatLayer`，但通过 **portal 渲染到 page body 旁**，自建 `.layer { position:fixed; z-index:65 }`，
+  在 root stacking context 里高于 frame；`shell.overlay` 的 z-index 20 被 frame 上下文包住，**子元素写任何 z-index 都盖不住 65**。
+- 因此上一版 `.dfi-mask { z-index: 2 }` 只在 frame 内竞争，CUA 预览浮在鲸鱼遮罩之上（截图实证：白色 preview 卡片盖住鲸鱼/退出按钮区域）。
+
+### 25.2 修复：原生 Popover API 进入 top layer
+
+- `lib/widget.js`：
+  - `.dfi-mask` 增加 `popover: 'manual'` 属性与 `ref: maskRef`；
+  - `useLayoutEffect` 在 `strictMask` 为 true 时调用元素自身的 `showPopover()`（不碰 `document.*`/`window.*`，保持 source hygiene）；
+    strictMask 变 false 的 cleanup 在 `:popover-open` 时 `hidePopover()`；无 Popover API 时跳过、保持 fixed 兜底；
+  - `.dfi-mask` 的 CSS 显式覆盖 UA `[popover]` 的 `width/height fit-content`、`margin auto`、`border`、`overflow` 默认样式：
+    `width:auto; height:auto; max-width:none; max-height:none; margin:0; border:0; overflow:hidden`，并设
+    `z-index:2147483647` 作为没有 top layer 时的兜底（有 top layer 时 z-index 不参与）。
+  - top layer 的 popover 是真正的全屏顶层：高于 body portal、z-index 65 的 CUA 预览、hover card、modal、toast；
+    仍继承 `.dfi-root` 上的 CSS 变量（top layer 不改 DOM 继承链）。
+- 新增回归：`verify/render-smoke.mjs` 在真实 Chromium 中往 `body` 追加一个 `position:fixed; z-index:65` 的
+  `#app-cast-probe` 模拟 CUA 预览层，断言 `mask.matches(':popover-open') === true` 且
+  `document.elementFromPoint(300,200)` 命中 mask 或其后代（即预览层之上是鲸鱼遮罩）；同时保留原有整屏几何断言。
+  该测试还顺手把 widget 的 `maskClock` 定时器 stub 掉，避免测试期间 1 s 自动重渲染让抓到的旧节点脱离 DOM 造成几何读数 0
+  （这是测试环境确定性问题，不是产品行为）。
+- mutation 新增「严格遮罩不进 top layer（盖不住官方 CUA 预览层）」——去掉 `popover: 'manual'` 后 render-smoke 失败（检查器抓住）；总计 **24/24**。
+
+### 25.3 实机验收（DSH Desktop 1440×1280）
+
+1. 重载到 0.3.5 bundle，界面开着 CUA 预览浮窗（截图左上方的实时画面卡片，内部还有蓝色指针）。
+2. 在岛设置里把提醒间隔临时从 5 减到 1 分钟（当前轮已走 >1 分钟则立即 finished；本次等到 1 分钟到点），
+   到点后截图：**整屏只有官方像素鲸、会话行、右下角两个按钮，CUA 预览浮窗不再出现在画面上**，accessibility tree 同时存在
+   `Window "严格模式"` —— top layer 成功盖住官方预览层。
+3. 验收后点「跳过本轮」并点「收起」还原：岛回到收缩胶囊，严格模式保持 true、durationMinutes 恢复 5（截图读数 04:54）、
+   CUA 预览浮窗重新可见；`docs`/`README` 同步更新。
+
+### 25.4 验证
+
+- `node build.mjs` / `--check`；core 44、monitor 17、widget **469**、whale 21、notify / auto-repeat / strict / integration 全部通过；
+- `node verify/render-smoke.mjs`：真实 Chromium（明暗两套）通过，含新的 top-layer/CUA 预览覆盖断言；
+- `node verify/mutation.mjs`：**24/24**；`audit-tokens` 0 漂移。
+- 版本 0.3.4 → **0.3.5**。
