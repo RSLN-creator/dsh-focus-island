@@ -8,14 +8,14 @@
 
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { createVirtualTimers } from './virtual-timers.mjs'
 
 const ARTIFACT = new URL('../lib/client.js', import.meta.url)
 
 // ------------------------------------------------------------- fake environment
 
-function makeEnv(nowRef, prefs, notifications, tones) {
+function makeEnv(nowRef, prefs, notifications, tones, timers) {
   const listeners = new Map()
-  const intervals = []
   const storage = new Map()
 
   storage.set('dsh-focus-island:v1:prefs', JSON.stringify(prefs))
@@ -24,10 +24,8 @@ function makeEnv(nowRef, prefs, notifications, tones) {
     __ModuleLoader__: { load: (definition) => { fakeWindow.__definition = definition } },
     requestAnimationFrame: (fn) => { fn(); return 1 },
     cancelAnimationFrame: () => {},
-    setInterval: (fn) => { intervals.push(fn); return intervals.length },
-    clearInterval: () => {},
-    setTimeout: (fn) => setTimeout(fn, 0),
-    clearTimeout: (id) => clearTimeout(id),
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
     addEventListener: (type, handler) => { listeners.set(type, handler) },
     removeEventListener: () => {},
     localStorage: {
@@ -50,7 +48,7 @@ function makeEnv(nowRef, prefs, notifications, tones) {
     createElement: () => ({ style: {}, remove: () => {} }),
   }
 
-  return { fakeWindow, fakeDocument, listeners, intervals, storage }
+  return { fakeWindow, fakeDocument, listeners, storage }
 }
 
 class FakeNotification {
@@ -130,13 +128,14 @@ function makeCtx() {
   }
 }
 
-/** Load the bundle and apply the plugin; returns the tick pulse. */
+/** Load the bundle and apply the plugin; returns the virtual clock + timers. */
 async function start({ prefs }) {
   const clock = { value: 1_800_000_000_000 }
+  const timers = createVirtualTimers(clock)
   const realNow = Date.now
   Date.now = () => clock.value
   try {
-    const env = makeEnv(clock, prefs, FakeNotification.instances, FakeAudioContext.notes)
+    const env = makeEnv(clock, prefs, FakeNotification.instances, FakeAudioContext.notes, timers)
     globalThis.window = env.fakeWindow
     globalThis.document = env.fakeDocument
     globalThis.MutationObserver = class { observe() {} disconnect() {} }
@@ -161,7 +160,7 @@ async function start({ prefs }) {
     hookCursor = 0
     hookValues.length = 0
     plugin.apply(ctx)
-    return { clock, intervals: env.intervals, ctx }
+    return { clock, timers, ctx }
   } finally {
     Date.now = realNow
   }
@@ -174,13 +173,12 @@ async function start({ prefs }) {
   FakeNotification.instances.length = 0
   FakeAudioContext.created = 0
   FakeAudioContext.notes = 0
-  const { clock, intervals } = await start({ prefs: { durationMinutes: 10 } })
+  const { clock, timers } = await start({ prefs: { durationMinutes: 10 } })
   const realNow = Date.now
   // Drive the same clock the bundle's core reads.
-  clock.value += 10 * 60 * 1000 + 1_000
   Date.now = () => clock.value
   try {
-    intervals[0]()
+    timers.advance(10 * 60 * 1000 + 1_000)
   } finally {
     Date.now = realNow
   }
@@ -195,12 +193,11 @@ async function start({ prefs }) {
   FakeNotification.instances.length = 0
   FakeAudioContext.created = 0
   FakeAudioContext.notes = 0
-  const { clock, intervals } = await start({ prefs: { durationMinutes: 10, notifyEnabled: false, soundEnabled: false } })
+  const { clock, timers } = await start({ prefs: { durationMinutes: 10, notifyEnabled: false, soundEnabled: false } })
   const realNow = Date.now
-  clock.value += 10 * 60 * 1000 + 1_000
   Date.now = () => clock.value
   try {
-    intervals[0]()
+    timers.advance(10 * 60 * 1000 + 1_000)
   } finally {
     Date.now = realNow
   }

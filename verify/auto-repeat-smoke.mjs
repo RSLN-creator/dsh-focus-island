@@ -6,6 +6,7 @@
 
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { createVirtualTimers } from './virtual-timers.mjs'
 
 const ARTIFACT = new URL('../lib/client.js', import.meta.url)
 const STATE_KEY = 'dsh-focus-island:v1:state'
@@ -13,17 +14,20 @@ const STATE_KEY = 'dsh-focus-island:v1:state'
 // ------------------------------------------------------------- fake environment
 
 const listeners = new Map()
-const intervals = []
 const storage = new Map()
+const clock = { value: 1_900_000_000_000 }
+const timers = createVirtualTimers(clock)
+const realNow = Date.now
+Date.now = () => clock.value
 
 const fakeWindow = {
   __ModuleLoader__: { load: (definition) => { fakeWindow.__definition = definition } },
   requestAnimationFrame: (fn) => { fn(); return 1 },
   cancelAnimationFrame: () => {},
-  setInterval: (fn) => { intervals.push(fn); return intervals.length },
+  setInterval: () => 1,
   clearInterval: () => {},
-  setTimeout: (fn) => setTimeout(fn, 0),
-  clearTimeout: (id) => clearTimeout(id),
+  setTimeout: timers.setTimeout,
+  clearTimeout: timers.clearTimeout,
   addEventListener: (type, handler) => {
     if (!listeners.has(type)) listeners.set(type, [])
     listeners.get(type).push(handler)
@@ -106,10 +110,6 @@ storage.set('dsh-focus-island:v1:prefs', JSON.stringify({
   soundEnabled: false,
 }))
 
-const clock = { value: 1_900_000_000_000 }
-const realNow = Date.now
-Date.now = () => clock.value
-
 function readState() {
   const raw = storage.get(STATE_KEY)
   assert.ok(raw !== undefined, 'state snapshot persisted')
@@ -126,42 +126,32 @@ try {
     throw new Error('unexpected require ' + name)
   })
   plugin.apply(makeCtx())
-  assert.ok(intervals.length >= 2, 'tick and persistence pulses registered')
-  const tick = intervals[0]
-  const save = intervals[1]
+  const firstDelays = timers.delays()
+  assert.ok(firstDelays.some((delay) => delay > 1000 && delay <= 1040),
+    `first countdown wake is armed for the next whole second (delays: ${firstDelays.join(', ')})`)
 
   // 1) finish the passive budget
-  clock.value += 10 * 60 * 1000 + 1_000
-  tick()
-  save()
+  timers.advance(10 * 60 * 1000 + 1_000)
   assert.equal(readState().phase, 'finished', 'passive timer finished')
 
   // 2) one minute later: still waiting (default wait is 2 minutes)
-  clock.value += 60 * 1000
-  tick()
-  save()
+  timers.advance(60 * 1000)
   assert.equal(readState().phase, 'finished', 'still on the reminder before the wait elapses')
 
   // 3) past the wait: a fresh round starts by itself
-  clock.value += 61 * 1000
-  tick()
-  save()
+  timers.advance(61 * 1000)
   let state = readState()
   assert.equal(state.phase, 'counting', 'ignored reminder auto-starts a fresh round')
   assert.ok(state.elapsedMs <= 1_000, 'the fresh round starts from zero')
 
   // 4) that round finishes and reminds again
-  clock.value += 10 * 60 * 1000 + 1_000
-  tick()
-  save()
+  timers.advance(10 * 60 * 1000 + 1_000)
   assert.equal(readState().phase, 'finished', 'the auto-started round reminds again')
 
   // 5) clicking the island while the reminder is up cancels this cycle
   const fakeRoot = { closest: (selector) => (selector === '#dsh-focus-island' ? {} : null) }
   for (const handler of listeners.get('click') ?? []) handler({ target: fakeRoot })
-  clock.value += 30 * 60 * 1000
-  tick()
-  save()
+  timers.advance(30 * 60 * 1000)
   assert.equal(readState().phase, 'finished', 'an acknowledged reminder does not auto-repeat')
 } finally {
   Date.now = realNow

@@ -15,18 +15,21 @@
 
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { createVirtualTimers } from './virtual-timers.mjs'
 
 const ARTIFACT = new URL('../lib/client.js', import.meta.url)
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 // ---------------------------------------------------------------- fake browser
 
 const captured = {}
-const intervals = []
-const intervalDelays = []
 const listeners = new Map()
 const storage = new Map()
 const pageStorage = new Map()
+const clock = { value: 1_900_000_000_000 }
+const timers = createVirtualTimers(clock)
+const realNow = Date.now
+Date.now = () => clock.value
+let intervalCalls = 0
 
 /* Layout-read counters: the whole point of the idle-time fix is that a pulse
  * with nothing changed must not force style/layout work. */
@@ -70,14 +73,33 @@ const composerEl = {
   closest: (selector) => (selector === '[data-composer-card]' ? cardEl : null),
 }
 
+/** The chat aside host (official `[data-chat-aside]`) and its session panel. */
+const chatHost = { isConnected: true }
+const panelNodes = []
+let panelRect = { width: 300, height: 260, left: 1600, right: 1900, top: 100, bottom: 360 }
+const panelEl = {
+  getAttribute: () => 'docked',
+  getBoundingClientRect: () => panelRect,
+}
+
+/* Observers are recorded so a test can deliver the one mutation / resize the
+ * real browser would deliver. */
+const mutationObservers = []
+const resizeObservers = []
+
 globalThis.window = {
   __ModuleLoader__: { load: (definition) => { captured.load = definition } },
-  requestAnimationFrame: (fn) => { fn(); return 1 },
+  /* Synchronous rAF that reports handle 0: the layout seat stores the return
+   * value after its callback already cleared it, so 0 keeps schedule() usable
+   * for the next test step. */
+  requestAnimationFrame: (fn) => { fn(); return 0 },
   cancelAnimationFrame: () => {},
-  setInterval: (fn, delay) => { intervals.push(fn); intervalDelays.push(delay); return intervals.length },
+  setInterval: () => { intervalCalls += 1; return 1 },
   clearInterval: () => {},
-  setTimeout: (fn) => { const id = setTimeout(fn, 0); return id },
-  clearTimeout: (id) => clearTimeout(id),
+  setTimeout: timers.setTimeout,
+  clearTimeout: timers.clearTimeout,
+  innerWidth: 1920,
+  innerHeight: 1080,
   addEventListener: (type, handler) => { listeners.set(type, handler) },
   removeEventListener: () => {},
   localStorage: {
@@ -108,20 +130,33 @@ globalThis.document = {
     if (selector === '[data-conversation-header-leading]') return headerLeadingEl
     return null
   },
-  querySelectorAll: () => [],
+  querySelectorAll: (selector) => {
+    if (selector === '[data-chat-aside]') return [chatHost]
+    if (selector === '[data-session-panel]') return panelNodes.slice()
+    return []
+  },
   addEventListener: (type, handler) => { listeners.set(type, handler) },
   removeEventListener: () => {},
   createElement: () => ({ style: {}, remove: () => {} }),
 }
 
 globalThis.MutationObserver = class {
-  observe() {}
-  disconnect() {}
+  constructor(callback) { this.callback = callback; this.targets = []; mutationObservers.push(this) }
+  observe(target) { this.targets.push(target) }
+  disconnect() { this.targets.length = 0 }
 }
 
 globalThis.ResizeObserver = class {
-  observe() {}
-  disconnect() {}
+  constructor(callback) { this.callback = callback; this.targets = [] }
+  observe(target) { this.targets.push(target); resizeObservers.push(this) }
+  disconnect() { this.targets.length = 0 }
+}
+
+/** Deliver the official aside's childList mutation to the plugin's observer. */
+function fireChatHostMutation() {
+  for (const observer of mutationObservers) {
+    if (observer.targets.includes(chatHost)) observer.callback([])
+  }
 }
 
 // ------------------------------------------------------------------- fake React
@@ -206,16 +241,21 @@ const tree = overlays[0].component({})
 assert.ok(tree !== null, 'overlay component must render something')
 assert.equal(tree.props.rightInset, 420, 'right sidebar inset must follow the measured column width')
 assert.equal(tree.props.topInset, 86, 'top inset must clear the 76px conversation header (+10px gap)')
+assert.equal(tree.props.panel, null, 'no session panel -> no panel avoidance')
+assert.equal(tree.props.viewportHeight, 1080, 'the island receives the live viewport height')
 
-assert.equal(intervals.length, 2, 'plugin must schedule the 1 s tick and the 5 s persistence pulse')
-assert.deepEqual(intervalDelays, [1000, 5000], 'pulses run at 1 s / 5 s — the 1 s display resolution')
-const [tick, save] = intervals
+assert.equal(intervalCalls, 0, 'the plugin no longer registers a permanent setInterval')
+assert.ok(timers.delays().some((delay) => delay > 1000 && delay <= 1040),
+  `the countdown wake is armed for the next whole second (got ${timers.delays().join(', ')})`)
+
+/* Drain the first-paint settle timers (400 ms / 1500 ms) and the first tick. */
+timers.advance(2000)
 
 /* An idle pulse must cost no layout read at all: the tracked header/column are
  * still connected, so nothing can have moved and nothing is measured. */
 reads.columnRect = 0
 reads.headerRect = 0
-tick()
+timers.advance(1012)
 assert.equal(reads.columnRect, 0, 'an idle pulse must not read the column rect')
 assert.equal(reads.headerRect, 0, 'an idle pulse must not read the header rect')
 
@@ -223,9 +263,34 @@ assert.equal(reads.headerRect, 0, 'an idle pulse must not read the header rect')
  * re-measure, and `isConnected` is what detects it. */
 const detached = headerEl.isConnected
 headerEl.isConnected = false
-tick()
+timers.advance(1000)
 headerEl.isConnected = detached
 assert.ok(reads.headerRect > 0, 'a replaced header must trigger a fresh measurement')
+
+/* --- the official session panel (its 「环境」 section) gets out of the way --- */
+function readHostProps(hostProps) {
+  hookCursor = 0
+  hookValues.length = 0
+  return overlays[0].component(hostProps || {}).props
+}
+panelNodes.push(panelEl)
+fireChatHostMutation()
+const withPanel = readHostProps({})
+assert.deepEqual(withPanel.panel, { below: 372, side: 332 },
+  'panel bottom 360 + 12px gap; side offset = 1920 - left 1600 + 12px gap')
+assert.equal(withPanel.topInset, 86, 'the header inset stays available for the fallback placement')
+
+/* The panel grows (more activity rows): the island's proposed top follows. */
+panelRect = { width: 300, height: 360, left: 1600, right: 1900, top: 100, bottom: 460 }
+for (const observer of resizeObservers) {
+  if (observer.targets.includes(panelEl)) observer.callback([])
+}
+assert.equal(readHostProps({}).panel.below, 472, 'a taller session panel moves the island further down')
+
+/* Panel hidden/unmounted: the island returns to its original header position. */
+panelNodes.length = 0
+fireChatHostMutation()
+assert.equal(readHostProps({}).panel, null, 'closing the session panel clears the avoidance')
 
 /** Read back the persisted focus snapshot. */
 function storedState() {
@@ -238,22 +303,18 @@ composerEl.textContent = '正在写一半的消息'
 const keydown = listeners.get('keydown')
 assert.equal(typeof keydown, 'function', 'keydown listener must be installed')
 keydown({ target: composerEl, key: 'a', shiftKey: false, isComposing: false })
-tick()
-save()
+timers.advance(2000)
 const typingState = storedState()
 assert.ok(typingState !== null, 'a snapshot must be persisted')
 assert.equal(typingState.phase, 'counting', `typing must not pause the clock (got ${typingState && typingState.phase})`)
 const typingElapsed = typingState.elapsedMs
-await sleep(1150)
-tick()
-save()
+assert.ok(typingElapsed > 0, 'the persisted snapshot is a live count, not the boot snapshot')
+timers.advance(5000)
 assert.ok(storedState().elapsedMs > typingElapsed, 'the clock must keep running while typing')
 
 // --- sending resets it -----------------------------------------------------
 keydown({ target: composerEl, key: 'Enter', shiftKey: false, isComposing: false, metaKey: false, ctrlKey: false, altKey: false })
 composerEl.textContent = ''
-tick()
-save()
 const reset = storedState()
 assert.ok(reset !== null, 'send must persist a snapshot')
 assert.equal(reset.phase, 'counting', `send must restart counting (got ${reset.phase})`)
@@ -290,15 +351,9 @@ function storedRound(pulseAgeMs) {
  */
 function bootAndReadState(newRun) {
   if (newRun === true) pageStorage.clear()
-  const before = intervals.length
+  timers.reset()
   const booted = createFakeCtx()
   plugin.apply(booted)
-  const bootIntervals = intervals.slice(before)
-  assert.equal(bootIntervals.length, 2, 'a reload reschedules the same two pulses')
-  /* A second island instance listens for the same global events; leaving those
-   * registrations in place would let both instances keep a timer alive and the
-   * process would never exit. Run the disposal hook first, then read storage. */
-  bootIntervals[1]()  // persistence pulse, before disposal
   const state = storedState()
   for (const factory of booted._effects) {
     const dispose = factory()
@@ -443,8 +498,8 @@ assert.match(textOf(byClass(mixedTree, 'dfi-maskUse')[1]), /^等待你的回答�
 assert.equal(mixedTree.props['data-pending'], 'true', 'the island flag is set while something waits')
 
 /* The wait instants are persisted, so a reload does not restart them at 1 s.
- * `savePrefs()` debounces by 250 ms, hence the wait. */
-await sleep(320)
+ * `savePrefs()` debounces by 250 ms, hence the virtual wait. */
+timers.advance(300)
 const storedPending = JSON.parse(storage.get('dsh-focus-island:v1:prefs') || '{}')
 assert.ok(storedPending.pendingStarts !== undefined, 'the pending edge is remembered across reloads')
 assert.ok(storedPending.pendingStarts['s-wait'] > 0, 'it carries the instant the wait began')
@@ -464,5 +519,3 @@ console.log('integration smoke: OK')
 console.log('  overlay registrations: 1')
 console.log('  rightInset from live layout: 420')
 console.log('  typing keeps counting, send resets, disposal clean')
-
-

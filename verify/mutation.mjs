@@ -155,10 +155,8 @@ const cases = [
   {
     name: '严格模式不再抑制自动再来',
     file: 'lib/client-main.js',
-    from: `          const strict = prefs.strictMode === true
-          if (!strict && repeatMinutes > 0 && Number.isFinite(finishedAt) && nowMs() - finishedAt >= repeatMinutes * 60000) {`,
-    to: `          const strict = false
-          if (!strict && repeatMinutes > 0 && Number.isFinite(finishedAt) && nowMs() - finishedAt >= repeatMinutes * 60000) {`,
+    from: `          if (prefs.strictMode === true || finishedAcked) return null`,
+    to: `          if (finishedAcked) return null`,
     script: 'verify/strict-smoke.mjs',
   },
   {
@@ -181,6 +179,33 @@ const cases = [
     from: `      const coverage = pixels[offset + 1] / 255`,
     to: `      const coverage = pixels[offset + 3] / 255`,
     script: 'verify/whale.test.mjs',
+  },
+  {
+    name: '点阵鲸退回逐点 fill（每帧几千次填充）',
+    file: 'lib/whale.js',
+    from: `      ctx.moveTo(cx + radius, cy)
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2)
+    }
+    ctx.fill()`,
+    to: `      ctx.moveTo(cx + radius, cy)
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2)
+      ctx.fill()
+    }`,
+    script: 'verify/whale.test.mjs',
+  },
+  {
+    name: '官方环境面板出现时不让位',
+    file: 'lib/client-main.js',
+    from: `    return { below, side }`,
+    to: `    return null`,
+    script: 'verify/integration-smoke.mjs',
+  },
+  {
+    name: '自动再来失去截止调度（提醒不再重启）',
+    file: 'lib/client-main.js',
+    from: `          return Math.max(0, finishedAt + repeat * 60000 - at) + TIMER_SLACK_MS`,
+    to: `          return null`,
+    script: 'verify/auto-repeat-smoke.mjs',
   },
 ]
 

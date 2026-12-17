@@ -12,6 +12,7 @@
 
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { createVirtualTimers } from './virtual-timers.mjs'
 
 const ARTIFACT = new URL('../lib/client.js', import.meta.url)
 const STATE_KEY = 'dsh-focus-island:v1:state'
@@ -20,17 +21,20 @@ const PREFS_KEY = 'dsh-focus-island:v1:prefs'
 // ------------------------------------------------------------- fake environment
 
 const listeners = new Map()
-const intervals = []
 const storage = new Map()
+const clock = { value: 1_900_000_000_000 }
+const timers = createVirtualTimers(clock)
+const realNow = Date.now
+Date.now = () => clock.value
 
 const fakeWindow = {
   __ModuleLoader__: { load: (definition) => { fakeWindow.__definition = definition } },
   requestAnimationFrame: (fn) => { fn(); return 1 },
   cancelAnimationFrame: () => {},
-  setInterval: (fn) => { intervals.push(fn); return intervals.length },
+  setInterval: () => 1,
   clearInterval: () => {},
-  setTimeout: (fn) => setTimeout(fn, 0),
-  clearTimeout: (id) => clearTimeout(id),
+  setTimeout: timers.setTimeout,
+  clearTimeout: timers.clearTimeout,
   addEventListener: (type, handler) => {
     if (!listeners.has(type)) listeners.set(type, [])
     listeners.get(type).push(handler)
@@ -106,7 +110,7 @@ function readState() {
 const source = await readFile(ARTIFACT, 'utf8')
 
 function boot(prefs) {
-  intervals.length = 0
+  timers.reset()
   storage.clear()
   storage.set(PREFS_KEY, JSON.stringify(prefs))
   new Function('window', 'document', 'MutationObserver', 'ResizeObserver', 'console', source)(
@@ -118,12 +122,8 @@ function boot(prefs) {
   })
   const ctx = makeCtx()
   plugin.apply(ctx)
-  return { ctx, tick: intervals[0], save: intervals[1], plugin }
+  return { ctx, plugin }
 }
-
-const clock = { value: 1_900_000_000_000 }
-const realNow = Date.now
-Date.now = () => clock.value
 
 try {
   /* 1) strict mode ON: an ignored finished round must stay finished forever.
@@ -135,19 +135,13 @@ try {
     notifyEnabled: false,
     soundEnabled: false,
   })
-  clock.value += 9 * 60 * 1000
-  strict.tick()
-  strict.save()
-  clock.value += 2 * 60 * 1000
-  strict.tick()
-  strict.save()
+  timers.advance(9 * 60 * 1000)
+  timers.advance(2 * 60 * 1000)
   assert.equal(readState().phase, 'finished', 'strict mode reaches the finished round')
 
   /* Well past the 2 minute auto-repeat window, and clicked at nothing: the round
    * must not restart itself, because that would lift the mask. */
-  clock.value += 30 * 60 * 1000
-  strict.tick()
-  strict.save()
+  timers.advance(30 * 60 * 1000)
   assert.equal(readState().phase, 'finished', 'strict mode never auto-skips the mask')
 
   /* 2) the mask's sessions and name come from the official session store.
@@ -256,7 +250,7 @@ try {
   const durations = uses.map((line) => line.replace(/^.*用时 /, '').replace(/ ···$/, ''))
   assert.equal(durations.length, 3, 'three durations were rendered')
   assert.ok(durations.every((d) => /^\d+秒$|^\d+分\d+秒$/.test(d)), `durations are formatted (got ${durations.join(' / ')})`)
-  clock.value += 19 * 60 * 1000 + 25 * 1000
+  timers.advance(19 * 60 * 1000 + 25 * 1000)
   const grownHost = overlay.component({
     useSessions: makeSnapshotHook(sessionList),
     useSessionStatus: makeSnapshotHook(statusMap),
@@ -291,16 +285,10 @@ try {
     notifyEnabled: false,
     soundEnabled: false,
   })
-  clock.value += 9 * 60 * 1000
-  loose.tick()
-  loose.save()
-  clock.value += 2 * 60 * 1000
-  loose.tick()
-  loose.save()
+  timers.advance(9 * 60 * 1000)
+  timers.advance(2 * 60 * 1000)
   assert.equal(readState().phase, 'finished', 'the non-strict round finishes')
-  clock.value += 2 * 60 * 1000 + 1000
-  loose.tick()
-  loose.save()
+  timers.advance(2 * 60 * 1000 + 1000)
   assert.equal(readState().phase, 'counting', 'without strict mode the reminder still auto-repeats')
 
   for (const factory of loose.ctx._effects) {

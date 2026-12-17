@@ -105,11 +105,48 @@ bundle，只往官方 `shell.overlay` 座位注册一个浮层。
 - 圆角：官方 `--dsw-radius-sm/md/xl` 直接用；只有资源条（2px 级）另立 `--dfi-radius-track`。
 - 几何：所有视图共用同一条 header 基线（左内边距 16px、状态点 + 「惜时岛」+ 右上收起），
   正文与动作行也在同一条 16px 竖线上；提醒卡不再各自加一层水平内边距。
+- **与官方「环境」面板的间距**：官方会话面板（右侧浮层，首段是「环境」）打开时，岛自动移到它的
+  下沿之下 **12px**（实测 `[data-session-panel]` 的 `bottom + 12`）；若展开后的岛在视口里放不下，
+  就改放到面板**左侧**、同样留 12px，既不盖住面板也不跑出屏幕。面板增高/缩小由 `ResizeObserver`
+  跟随，关闭或卸载后立即回到对话页头下方的原位。只读官方 `[data-chat-aside]` 与
+  `[data-session-panel]` 两个标记，不读取面板内部节点，也没有轮询。
+
+### 性能与占用
+
+- **没有常驻固定轮询**：旧版 `setInterval` 每秒 tick、每 5 秒写一次 `localStorage`。现在只剩一个
+  按状态算截止时间的调度器：计时中在下一个**整秒边界**醒来；到点后只在「自动再来」的截止时刻醒来；
+  暂停、跳过、严格遮罩期间不设定时器（焦点、可见性、按键、点击事件会重新唤醒）；隐藏标签页不设任何
+  计时器，回来靠 `visibilitychange` 续上。非计时态只留一个 60 秒心跳，让 `sessionStorage`
+  不可用时的 `pulseAt` 回退仍然新鲜。
+- **持久化并入同一条脉冲**：计时中最多每 5 秒写一次；阶段、间隔、跳过确认变化立即写；发送重置立即写。
+  独立的 5 秒写入定时器已删除。
+- **严格模式的像素鲸**：不再「每个点 `beginPath` + `arc` + `fill`」。覆盖度（绿色通道）量化成
+  **32 档透明度**，每帧每档只建一条路径、填一次：一帧约 2300 个点从约 2300 次 `fill` 降到
+  **≤32 次**；每个点的圆心与半径仍按红通道逐点计算（只做 ≥1.6%/档的 alpha 量化）。画布尺寸、
+  设备像素比、墨色只在 resize / 换填充轮次时读取，不再每帧 `getComputedStyle` 或 `clientWidth`；
+  `ResizeObserver` 同尺寸回调直接返回；后台停 rAF，回来重挂。
+- **Widget**：core 的完整冻结状态直接使用，不再每秒复制 20 个字段；会话列表与静态 `<style>` 子树
+  做 memo；每次 tick 只重算真正变化的显示部分。
+- **资源采样**：`nvidia-smi` 只在页面真的请求资源路由时才启动（不打开页面 / 关闭资源显示时 0 次），
+  GPU 刷新间隔从 15 秒放宽到 **30 秒**；CPU/内存仍按请求最多 1 秒一次；页面隐藏时轮询暂停。
+- **实测**（Windows 11，Playwright 无头 Chromium，dpr 1 与 2，同一份 137 帧官方图集，连续 20 秒
+  仿真 rAF，改前 / 改后各 3 次）：
+
+  | 场景 | 改前 | 改后 | 降幅 |
+  |---|---|---|---|
+  | 像素鲸 rAF 回调总耗时（20 s，dpr 1） | 254–307 ms | 201–222 ms | 约 25–30% |
+  | 同上 dpr 2 | 271–316 ms | 205–231 ms | 约 25–30% |
+  | 平均每次 rAF 回调 | 0.21–0.23 ms | 0.17–0.19 ms | — |
+  | 每帧画点 | 约 2290 个点 ≈ 2290 次 fill | 同点数，≤32 次 fill | fill 调用约 −98.6% |
+  | 主线程常驻定时器 | 2 个 setInterval（1 s / 5 s） | 0 个；按截止时间单次 setTimeout | — |
+  | 资源采样子进程 | 注册即探测 + 每 15 s | 首次请求才探测 + 每 30 s | 稳态子进程创建 −50% |
+
+  原始数字与复测方法见 [docs/VERIFY.md](docs/VERIFY.md) 第 23 节。
 
 ### 资源监视（扩展）
 
 - 数据来自 **Host 半**：CPU/内存用 `node:os` 差分，GPU 利用率 / GPU 温度用 `nvidia-smi`。
-- 页面每 **5 秒**轮询同源路由 `/dsh-focus-island/resources`（页面隐藏时暂停）；Host 端 CPU/内存最多每 1 秒刷新一次，GPU 利用率与温度每 **15 秒**刷新一次（`nvidia-smi` 要起子进程，实测 4 秒会把一个核心的 2.5% 永久烧掉）。
+- 页面每 **5 秒**轮询同源路由 `/dsh-focus-island/resources`（页面隐藏时暂停）；Host 端 CPU/内存最多每 1 秒刷新一次，GPU 利用率与温度每 **30 秒**刷新一次（`nvidia-smi` 要起子进程，实测 4 秒会把一个核心的 2.5% 永久烧掉；30 秒是它的一半开销）。
 - 收缩态与展开态都显示；数值按阈值换色：占用 <60% 绿 / 60–85% 琥珀 / ≥85% 红；
   温度 <60 / 60–80 / ≥80；缺失在展开卡片里显示 `--`，在收缩态里是变淡的空条。
 - **口径是整机，不是本会话**（原因见下方限制）；温度是 **GPU 温度**，不是 CPU 温度。
@@ -158,8 +195,8 @@ node build-atlas.mjs    # 由 lib/assets/breach-atlas.webp 生成内嵌图集 li
 ```powershell
 node verify/core.test.mjs          # 计时状态机（44 项）
 node verify/monitor.test.mjs       # 资源采样/轮询（17 项）
-node verify/widget-smoke.mjs       # 视觉树 / CSS 令牌 / 布局结构 / 严格模式开关与遮罩 / 空闲行与提问让位（442 项）
-node verify/whale.test.mjs         # 官方像素鲸：图集几何、帧序列、两种填充、通道语义（20 项）
+node verify/widget-smoke.mjs       # 视觉树 / CSS 令牌 / 布局结构 / 严格模式开关与遮罩 / 面板让位（453 项）
+node verify/whale.test.mjs         # 官方像素鲸：图集几何、帧序列、两种填充、通道语义、分桶批量填充（21 项）
 node verify/notify-smoke.mjs       # 通知/提示音开关与触发（默认开、关掉就静默）
 node verify/auto-repeat-smoke.mjs  # 忽略提醒后的自动再来（2 分钟后重启一轮；点击即取消）
 node verify/strict-smoke.mjs       # 严格模式：真的抑制自动再来；会话名取自窗口标题
@@ -182,7 +219,10 @@ node audit-tokens.mjs              # 设计常量漂移：规则里不得再出�
 - `shell.overlay` 恰好一个占位（id `dsh-focus-island`）；
 - 伪 `[data-rightbar-col]` 宽 420 → 组件收到 `rightInset = 420`；
 - 伪官方 header 高 76 → 组件收到 `topInset = 86`（76 + 10 间距）；
-- 往伪 composer 写字并按键 → 快照仍是 `counting` 且 1.1 s 后 `elapsedMs` 上涨（打字不停表）；派发非 Shift Enter → 归零重计。
+- 伪官方会话面板 `bottom = 360`、`left = 1600` → 面板让位信息 `{ below: 372, side: 332 }`；
+  面板增高后 `below` 跟着变，关闭后清空；Widget 按视口高度选「面板下方」或「面板左侧」；
+- 往伪 composer 写字并按键 → 快照仍是 `counting` 且虚拟时钟前进 5 s 后 `elapsedMs` 上涨（打字不停表）；
+  派发非 Shift Enter → 归零重计并立即持久化。
 
 ---
 
@@ -261,6 +301,3 @@ node audit-tokens.mjs              # 设计常量漂移：规则里不得再出�
 ## 许可
 
 MIT
-
-
-

@@ -47,12 +47,25 @@ A question or approval request must remain answerable. If a session becomes pend
 - The island has its own Chinese/English language switch; it does not change the language of the surrounding DSH application.
 - `prefers-reduced-motion` is respected. The UI does not rely on a permanent decorative animation.
 
+### Positioning beside the official Environment panel
+
+The island normally sits below the conversation header and follows the right sidebar width. The official session panel — the floating panel whose first section is **Environment** — occupies that same top-right corner. While it is visible, the island is placed **12 px below the panel's measured bottom**; if an expanded island would not fit in the viewport below it, the island moves to the **left of the panel** with the same 12 px gap. Panel growth is followed through a `ResizeObserver`, and closing the panel returns the island to its original header position immediately. Only the official `[data-chat-aside]` and `[data-session-panel]` markers are observed; the plugin does not read the panel's inner nodes and does not poll.
+
+### Performance and footprint
+
+- **No permanent intervals.** The old build ran two unconditional `setInterval`s (1 s tick, 5 s localStorage write). Timed work now comes from one deadline-driven scheduler: it wakes at the next displayed whole second while counting, at the exact auto-repeat deadline when finished, and not at all while paused, skipped or under the strict mask (focus, visibility, key and click events re-arm it). A hidden tab holds no timers and resumes from `visibilitychange`. Idle states keep only one 60 s heartbeat so the `pulseAt` fallback stays fresh when `sessionStorage` is unavailable.
+- **Persistence rides the same pulses.** At most one write every 5 s while counting, an immediate write on phase / duration / skip-confirmation changes and on send. The separate 5 s writer is gone.
+- **Strict-mode pixel whale.** Dots are no longer drawn with one `beginPath` + `arc` + `fill` per cell. Coverage (green channel) is quantised into **32 alpha buckets**; each frame builds one path and one fill per bucket — about 2.3k `fill` calls become **≤32**, with dot centres and radii still computed cell-by-cell from the red channel (alpha error ≤ half a step, about 1.6%). Canvas size, device pixel ratio and ink are cached per resize / cycle instead of calling `getComputedStyle` or reading `clientWidth` every frame; same-size `ResizeObserver` callbacks bail out; the rAF loop pauses when hidden and re-arms on return.
+- **Widget.** The core's complete frozen state is used directly instead of copying 20 fields each second; the session list and the static `<style>` subtree are memoised.
+- **Resource sampling.** `nvidia-smi` starts only when a page actually polls the resource route (zero spawns when no page is open or the readout is off), and GPU refreshes every **30 seconds** instead of 15. CPU/memory remain at most once per second per request; polling pauses while the page is hidden.
+- **Measured** in headless Chromium on Windows 11 at dpr 1 and 2 over a 20 s simulated rAF run of the same 137-frame official atlas, 3 runs before/after: total whale rAF callback time went from **254–307 ms to 201–222 ms** at dpr 1 and from **271–316 ms to 205–231 ms** at dpr 2 (about **25–30% less**); fills per dot frame went from ≈2290 to ≤32. Raw numbers and method are in [docs/VERIFY.md](docs/VERIFY.md) §23.
+
 ### Machine resource monitor (optional Host half)
 
 - CPU and memory are sampled through Node's `os` APIs.
 - NVIDIA GPU utilization and temperature are read through `nvidia-smi` when available.
 - The page polls the same-origin `/dsh-focus-island/resources` route every **5 seconds**.
-- Host CPU/memory samples are refreshed at most every **1 second**; GPU data is refreshed every **15 seconds** because spawning `nvidia-smi` is comparatively expensive.
+- Host CPU/memory samples are refreshed at most every **1 second**; GPU data is refreshed every **30 seconds** because spawning `nvidia-smi` is comparatively expensive (and only on demand from a polling page).
 - The figures describe the whole machine, not the current conversation or remote model inference.
 
 ## Installation
@@ -154,6 +167,4 @@ At the deadline, the plugin can send a browser `Notification` and play a short s
 ## License
 
 MIT
-
-
 

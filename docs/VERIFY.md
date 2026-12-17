@@ -340,3 +340,69 @@ Host 半（资源路由）验证：bundle 关/开一次后，
 - **验证**：core 44、widget-smoke **442**、integration（新增冷启动/热刷新/无心跳三例）、strict、notify、auto-repeat、monitor 17、whale 20、render-smoke（真实 Chromium，连跑两次通过）、mutation 17/17、audit-tokens 0 漂移、`build --check` 与 `build-atlas --check` 一致。
 - **一次抖动如实记下**：改动初期 render-smoke 有一轮报 15 项失败，重跑同一份代码连续两次全绿，未能复现；判据未放宽，后续再遇到会按真实缺陷查。
 
+## 23. 第二十一轮（性能/占用：纯数学 + 代码架构；官方「环境」面板让位）
+
+用户三条：①优化惜时岛的性能与占用（纯数学 + 代码架构优化）；②调到官方「环境」状态栏出现时底部有合适间距；③提交 GitHub。
+
+### 23.1 官方「环境」定位（实测对象）
+
+- 官方「环境」是 `@deepseek-ai/dsh-client-ui-session-panel`（会话面板，`src/client/EnvironmentSection.tsx` + `SessionPanel.module.css`）：它浮在 Chat 视图右上角、`top: 12px` / `right: 8px`，首段标题就是「环境」；面板外层是 `<aside data-session-panel="docked|overlay">`，所在层是 `<div data-chat-aside>`（`dsh-client-ui-chat/src/client/chat/ChatAside.tsx`）。面板关闭时该 aside 不在 DOM 里；它没有对外事件，只能在 DOM 上观测。
+- 旧实现只看 `[data-rightbar-col]` 与页头，不知道官方会话面板，因此两者在右上角重叠（实机可见「环境」标题被岛盖住）。
+- 新实现（`lib/client-main.js` 的 `createLayoutSeat`）：从 `[data-chat-aside]` 上的 `MutationObserver`（只订阅 childList 子树 + `data-session-panel` / `data-session-panel-motion` 两个属性）发现面板出现/关闭；对每个可见 `[data-session-panel]` 挂 `ResizeObserver` 跟高度变化；`measurePanel()` 返回 `{ below: ceil(rect.bottom + 12), side: ceil(innerWidth - rect.left + 12) }`。没有面板时 `panel = null`，原有 `topInset / rightInset` 不变。
+- `lib/widget.js`：收到 `panel` 与 `viewportHeight`；默认把根节点 `top` 设为 `max(topInset, panel.below)`（面板底部 + 12px）。如果 `panel.below + 当前实测高度 + 12 > 视口高度`（例如展开卡片或设置面板很长），改用 `panel.side` 作为 `right`，即移到面板左侧并保留 12px 间距；`right` 不低于原有「右栏宽度 + 16px」，不会跟右侧边栏相撞。侧栏全屏隐藏岛时仍按原逻辑隐藏。
+- **实机验收**（DSH Desktop，GUI `http://127.0.0.1:5129`，1440×2560，GUI 缩放 125%，F5 重载后）：打开官方会话面板，UIA 读数「会话面板」bounds `y=471, h=214`（bottom=685），岛 Group bounds `y=703` → 两者间隔 **18 物理 px ≈ 14 CSS px**（设计值 12px，另 2px 为边框/缩放取整），「环境」标题、工作目录、活动列表全部可见，岛完整落在面板下方；关闭面板后岛立即回到页头下方原位置（截图与前后 bounds 一致）。打开/关闭面板后界面状态已还原为关闭。
+- 回归：`verify/integration-smoke.mjs` 用伪 `[data-chat-aside]` / `[data-session-panel]` 证明 `panel = { below: 372, side: 332 }`（底部 360 + 12；1920 − left 1600 + 12），面板增高后 `below` 变成 472，卸载后回到 `null`；`verify/widget-smoke.mjs` 证明下方/左侧/视口高度判断/右侧栏下限/无面板正常五条路径。mutation 里「面板出现时不让位」被 integration 测试抓住。
+
+### 23.2 性能与占用改动
+
+1. **像素鲸点阵绘制（纯数学）**：原来每个覆盖的图集格一次 `beginPath` + `arc` + `fill`；无头 Chromium 实测 137 帧中平均 **2290** 个点/帧（峰值 4905），即约 **55k 次 arc + 55k 次 fill / 秒**（24fps）。改为把绿色通道覆盖度量化成 `WHALE_DOT_BUCKETS = 32` 档，每档把所有点写进一条路径（`moveTo` + `arc`），每帧只调用 `beginPath/fill` 各 ≤32 次；圆心与半径仍由红通道逐点算。量化最大误差为半档（≤1.6% alpha），不改变点数、位置和半径。`verify/whale.test.mjs` 新增「fills ≤ 32 且 paths == fills、arcs 数量远大于 fills」断言；mutation 里「退回逐点 fill」被抓住。
+2. **像素鲸循环的资源缓存**：`viewWidth/viewHeight/scene*/ink` 只在 `resize()` 读取或换填充轮次时更新；`getComputedStyle(canvas).color` 由每帧一次变为每 resize/每轮一次；`canvas.clientWidth/Height` 不再逐帧读取；`ResizeObserver` 同尺寸回调直接返回；`visibilitychange` 隐藏时取消 rAF、回来重挂（修复隐藏后回来可能停住的问题）。
+3. **单一截止时间调度器**（`lib/client-main.js`）：删除固定 1 s `setInterval` 与固定 5 s `setInterval`。`syncScheduler(state)` 计算：
+   - counting → 下一个整秒边界（`1000 - elapsedMs % 1000 + 12ms`）；
+   - finished → 自动再来截止时刻 `finishedAt + repeatMinutes*60000 - now + 12ms`；严格模式 / 已点击确认 / repeat=0 → 不设定时器；
+   - paused / skipped → 不设定时器（焦点/可见性/按键/点击事件重新唤醒）；
+   - 隐藏标签页 → 全部取消，`visibilitychange` 回来重置；
+   - 非计时态只留 60 s 心跳（`pulseAt` 回退用），进入计时立刻取消。
+   结构性变化（phase / durationMinutes / skipArmed）与发送重置立即 `persistSnapshot()`，计时中最多每 5 s 写一次；清理时清掉定时器、事件、locale 的 `MutationObserver` 与 `ctx.on('locale/change')` 订阅（修了之前未清理的监听泄漏）。`verify/auto-repeat-smoke.mjs` 断言首个唤醒在 1000–1040 ms 内；`verify/integration-smoke.mjs` 断言 `window.setInterval` 调用数为 0；`notify/auto-repeat/strict/integration` 四个测试改为 `verify/virtual-timers.mjs` 的虚拟时钟（`setTimeout` 队列 + `advance(ms)`），全部确定性通过。
+4. **Widget 减少每秒分配**：`normalizeState()` 对 core 的完整冻结状态直接返回（不再每秒 `Object.assign` 复制）；会话列表按 `sessions` 引用 memo；静态 `<style>` 子树 memo。
+5. **Host 资源采样**：删除注册时的 `queueMicrotask(kickGpu)`，`nvidia-smi` 只由第一次真实路由请求触发；`GPU_REFRESH_MS` 15 s → 30 s。CPU/内存缓存语义不变（同一秒内复用）；`monitor.test.mjs` 17/17 仍过。资源路由只在页面轮询时才有请求，所以关闭资源显示/无页面时 GPU 子进程为 0。
+
+### 23.3 性能实测（改前 vs 改后）
+
+方法：在 Windows 11 上用 Playwright 驱动本机 Chromium（Headless），`deviceScaleFactor` 分别为 1 与 2，canvas CSS 560×315（与 `.dfi-whale` 相同），加载与 `lib/whale.js` 同一份 137 帧官方图集；用队列驱动 `requestAnimationFrame`，以 60Hz 时间戳仿真 20 秒（1200 次 rAF 回调），累计每次 rAF 回调内的真实 `performance.now()` 耗时。改前脚本读 `git HEAD:lib/whale.js` 的副本，改后读当前 `lib/whale.js`；同进程、同 atlas、各 3 次（旧）/3 次（新）。这是在浏览器主线程测的 JS+Canvas 回调耗时，不等于整机功率或 Electron 进程总 CPU；未测 GPU 合成器侧。
+
+| 样本 | dpr | 改前 rAF 总耗时 | 改后 rAF 总耗时 |
+|---|---|---|---|
+| 1 | 1 | 254.1 ms | 201.3 ms |
+| 2 | 1 | 307.3 ms | 222.2 ms |
+| 3 | 1 | 295.5 ms | 212.7 ms |
+| 平均 | 1 | **285.6 ms** | **212.1 ms（−25.8%）** |
+| 1 | 2 | 271.2 ms | 231.1 ms |
+| 2 | 2 | 311.1 ms | 210.3 ms |
+| 3 | 2 | 315.7 ms | 205.4 ms |
+| 平均 | 2 | **299.3 ms** | **215.6 ms（−28.0%）** |
+
+- 平均每次 rAF 回调：改前 0.212–0.226 ms → 改后 0.171–0.177 ms（p95 从约 1.7–1.8 ms 降到 1.2 ms）。
+- 点阵填充：每帧平均 2290 个点，改前约 2290 次 `fill`，改后 ≤32 次（约 −98.6%）。
+- 调度器：`setInterval` 常驻数 2 → 0；计时中每秒 1 次单次 `setTimeout`（与旧版 1 s 轮询频率相同但不再额外 5 s 写入，且只在整秒边界）；结束后不再每分钟 12 次定时写入，改为最多每分钟 1 次心跳；严格遮罩/隐藏/暂停/跳过期间 0 次倒计时唤醒。
+- 资源子进程：稳态 `nvidia-smi` 调用 15 s/次 → 30 s/次（−50%），且注册时不再探测。
+- 复测方法：以 `verify/render-smoke.mjs` 的真实 Chromium 路径为环境基准；基准脚本为本次临时产物 `_work/focus-island-perf/bench-attach.mjs`（未进仓库，可据上表方法用 Playwright 重建）。
+
+### 23.4 验证命令与结果（本轮实际运行）
+
+| 命令 | 结果 |
+|---|---|
+| `node build.mjs` / `node build.mjs --check` | 生成 `lib/client.js`（build 输出 474705 字符 / 文件 477143 bytes）；`--check` 通过 |
+| `node verify/core.test.mjs` | PASS 44 tests |
+| `node verify/monitor.test.mjs` | all 17 checks passed |
+| `node verify/widget-smoke.mjs` | widget smoke: **453** checks passed |
+| `node verify/whale.test.mjs` | PASS **21** tests |
+| `node verify/notify-smoke.mjs` | notify smoke: OK |
+| `node verify/auto-repeat-smoke.mjs` | auto-repeat smoke: OK |
+| `node verify/strict-smoke.mjs` | strict smoke: OK（strict 抑制自动再来；non-strict 仍自动再来） |
+| `node verify/integration-smoke.mjs` | integration smoke: OK（含面板让位、0 个 setInterval、虚拟时钟） |
+| `node verify/render-smoke.mjs` | 真实 Chromium：明暗两套通过（鲸 pass1=10310、pass2=24165 非透明像素） |
+| `node verify/mutation.mjs` | **19/19** 全部故意改坏都被对应测试抓住（新增面板不让位、截止调度丢失、逐点 fill 三例） |
+| `node audit-tokens.mjs` | 0 漂移（如输出不是 0 以此为准） |
+
+版本 0.3.2 → **0.3.3**。实机验证限制：只在本机 Windows 11 + DSH Desktop 上验证；其它平台/浏览器字体与 GPU 合成开销未测。基准脚本依赖本机 Chromium，不是 CI 门槛。

@@ -618,6 +618,40 @@ eq(inset.root().props.style.right, '436px', 'rightInset shifts right');
 eq(inset.root().props['data-dragging'], 'true', 'dragging adds data-dragging');
 inset.unmount();
 
+// official session panel (its 「环境」 section) avoidance
+{
+  const belowApi = makeApi({ prefs: { expanded: false } });
+  const below = mount(belowApi, { rightInset: 0, topInset: 86, viewportHeight: 900, panel: { below: 300, side: 330 } });
+  eq(below.root().props.style.top, '300px', 'visible session panel: island sits at its measured bottom + gap');
+  eq(below.root().props.style.right, '16px', 'below placement keeps the normal right inset');
+  eq(below.root().props['data-placement'], 'below', 'placement is marked below');
+  below.unmount();
+
+  const tallApi = makeApi({ prefs: { expanded: true } });
+  const tall = mount(tallApi, { rightInset: 0, topInset: 86, viewportHeight: 400, panel: { below: 300, side: 330 } });
+  eq(tall.root().props.style.top, '86px', 'no room below the panel: island stays on the header baseline');
+  eq(tall.root().props.style.right, '330px', 'no room below: island moves left of the panel with the gap included');
+  eq(tall.root().props['data-placement'], 'side', 'placement falls back to the panel left');
+  tall.unmount();
+
+  const roomyApi = makeApi({ prefs: { expanded: true } });
+  const roomy = mount(roomyApi, { rightInset: 0, topInset: 86, viewportHeight: 900, panel: { below: 300, side: 330 } });
+  eq(roomy.root().props.style.top, '300px', 'expanded card fits below the panel when the viewport has room');
+  eq(roomy.root().props['data-placement'], 'below', 'roomy expanded card stays below');
+  roomy.unmount();
+
+  const pushedApi = makeApi({ prefs: { expanded: false } });
+  const pushed = mount(pushedApi, { rightInset: 420, topInset: 86, viewportHeight: 340, panel: { below: 300, side: 330 } });
+  eq(pushed.root().props.style.right, '436px', 'side fallback never pulls the island over the right sidebar');
+  pushed.unmount();
+
+  const neverApi = makeApi({ prefs: { expanded: false } });
+  const never = mount(neverApi, { rightInset: 0, topInset: 86, panel: null });
+  eq(never.root().props['data-placement'], 'normal', 'without the official panel placement is normal');
+  eq(never.root().props.style.top, '86px', 'without the official panel the header inset is unchanged');
+  never.unmount();
+}
+
 // expanded card
 const expandedApi = makeApi({ prefs: { expanded: true } });
 const expanded = mount(expandedApi, { rightInset: 0, topInset: 86 });
@@ -1243,8 +1277,6 @@ if (process.exitCode) {
 } else {
   console.log('widget smoke: ' + passed + ' checks passed');
 }
-
-
 
 
 

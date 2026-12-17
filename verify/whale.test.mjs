@@ -19,6 +19,7 @@ import {
   WHALE_ATLAS,
   WHALE_PHRASES,
   WHALE_OPACITY,
+  WHALE_DOT_BUCKETS,
   whaleFrameAt,
   whaleFade,
   whaleSceneWidth,
@@ -148,6 +149,7 @@ function fakeContext() {
     drawImage: record('drawImage'),
     fillText: record('fillText'),
     beginPath: record('beginPath'),
+    moveTo: record('moveTo'),
     arc: record('arc'),
     fill: record('fill'),
     measureText: () => ({ width: 30 }),
@@ -256,6 +258,7 @@ test('the first pass paints the dot silhouette, exactly like the official first 
   assert.ok(ctx.calls.some((call) => call[0] === 'setTransform'), 'canvas is scaled for the device pixel ratio')
   assert.ok(ctx.calls.some((call) => call[0] === 'arc'), 'first pass draws dots, not lettering')
   assert.ok(ctx.calls.some((call) => call[0] === 'fill'), 'the dots are filled')
+  assert.ok(ctx.calls.some((call) => call[0] === 'moveTo'), 'each dot starts a disjoint subpath')
   assert.ok(!ctx.calls.some((call) => call[0] === 'fillText'), 'the first pass is the dot whale, not the code one')
   assert.ok(!ctx.calls.some((call) => call[0] === 'drawImage'), 'no atlas blit: dots are drawn per pixel')
   assert.ok(fakes.frames.length > 0, 'the loop scheduled another frame')
@@ -287,6 +290,22 @@ test('the second pass switches to the code lettering fill, and both fills stay a
   assert.ok(fakes.contexts.some((c) => c.calls.some((call) => call[0] === 'putImageData')), 'coverage became an alpha matte')
   assert.ok(ctx.calls.some((call) => call[0] === 'drawImage'), 'the lettering was blitted onto the output canvas')
   whale.dispose()
+})
+
+test('dots are batched into a bounded number of fills (no per-dot beginPath/fill)', () => {
+  const fakes = installFakes()
+  const { canvas, ctx } = fakeCanvas(560, 315)
+  const whale = attachWhale(canvas, { atlasUrl: 'data:image/webp;base64,AAAA' })
+  whale.play()
+  const arcs = ctx.calls.filter((call) => call[0] === 'arc').length
+  const fills = ctx.calls.filter((call) => call[0] === 'fill').length
+  const paths = ctx.calls.filter((call) => call[0] === 'beginPath').length
+  assert.ok(arcs > 1000, 'the atlas still draws thousands of dots')
+  assert.ok(fills > 0 && fills <= WHALE_DOT_BUCKETS, `fills ${fills} stay within the ${WHALE_DOT_BUCKETS} coverage buckets`)
+  assert.equal(paths, fills, 'one path per fill, not one path per dot')
+  assert.ok(arcs > fills * 10, 'many dots share a single fill')
+  whale.dispose()
+  assert.ok(fakes.frames.length > 0)
 })
 
 test('the loop alternates the two fills', () => {
@@ -355,7 +374,10 @@ test('the module reads the atlas coverage from the green channel', () => {
       for (let x = 0; x < w; x++) {
         const inside = x < w / 2
         const i = (y * w + x) * 4
-        data[i] = inside ? 0 : 255 // red: wrong answer on purpose
+        /* Red is present on both sides (a dot radius exists everywhere), so a
+         * reader that mistakes red for coverage draws across the whole atlas.
+         * Green only marks the left half, which is the answer under test. */
+        data[i] = inside ? 180 : 255
         data[i + 1] = inside ? 255 : 0 // green: the real coverage
         data[i + 2] = 0
         data[i + 3] = 255 // alpha: opaque everywhere, like the real atlas
